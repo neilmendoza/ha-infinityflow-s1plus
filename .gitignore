@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Secrets (FlowQ credentials, device ID)
+.env
+.env.*
+!.env.example
+secrets.yaml
+*.secret
+
+# Raw FlowQ captures may contain account details: never commit
+dev/captures/
+
+# Logs
+*.log
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+
+# pyenv local env name is personal
+.python-version

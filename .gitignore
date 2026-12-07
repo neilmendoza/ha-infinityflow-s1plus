@@ -23,3 +23,6 @@ dev/captures/
 
 # pyenv local env name is personal
 .python-version
+
+# Laptop AppDaemon run folder (copied app + runtime files)
+dev/appdaemon/run/

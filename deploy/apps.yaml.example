@@ -1,0 +1,9 @@
+# Add to the add-on's apps/apps.yaml.
+infinityflow_s1plus:
+  module: infinityflow_s1plus
+  class: InfinityFlowS1Plus
+  flowq_email: !secret flowq_email
+  flowq_password: !secret flowq_password
+  devices: all                     # or a list of FlowQ S1+ ids to limit it
+  mqtt_namespace: mqtt
+  lwt_topic: appdaemon/status      # <client_id>/status from the MQTT plugin block

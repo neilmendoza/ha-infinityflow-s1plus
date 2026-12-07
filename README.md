@@ -4,7 +4,7 @@ Unofficial InfinityFlow S1+ monitor for Home Assistant. Reports filament input s
 AppDaemon app. Home Assistant automations decide what to do (e.g. pause a Klipper printer when both
 inputs are empty); works with any printer HA can pause. Relies on undocumented FlowQ cloud endpoints. See [CREDITS.md](CREDITS.md).
 
-Status: **Phase 1** (core logic and tests done). The AppDaemon app wiring comes in Phase 2.
+Status: **Phase 2** (AppDaemon app running on a laptop against a real broker). HA automations come in Phase 3.
 
 ## Dev setup
 
@@ -19,11 +19,14 @@ cp dev/.env.example dev/.env            # fill in FlowQ email/password (gitignor
 
 ```
 apps/infinityflow_s1plus/
+  infinityflow_s1plus.py     the AppDaemon app: wires FlowQ to MQTT, heartbeat, availability
   infinityflow_flowq.py      async FlowQ client (aiohttp only): login, refresh, websocket, resync
   infinityflow_model.py      pure state tracker: FlowQ payloads -> per-device state + input events
   infinityflow_discovery.py  pure builders for Home Assistant MQTT device discovery
 dev/probe.py                 Phase 0 capture tool
 dev/sanitize.py              raw captures -> scrubbed test fixtures
+dev/run-appdaemon.sh         run AppDaemon on the laptop (MQTT plugin only) with dev topics
+dev/purge-dev.py             remove the dev devices from HA (clears their retained MQTT messages)
 tests/                       pytest (model, discovery, fixture replay, client vs fake FlowQ)
 ```
 
@@ -35,6 +38,42 @@ Module names are prefixed because AppDaemon imports every app module as a top-le
 python -m pytest
 python apps/infinityflow_s1plus/infinityflow_flowq.py --minutes 2   # live: prints state and events
 ```
+
+## Install in Home Assistant (AppDaemon add-on)
+
+Needs the AppDaemon add-on and an MQTT broker (e.g. the Mosquitto add-on) with a login for AppDaemon.
+The add-on's files are under `addon_configs/a0d7b954_appdaemon/` (reach them with the Samba share,
+Studio Code Server or File editor add-on). Snippets are in `deploy/`.
+
+1. Copy the `apps/infinityflow_s1plus/` folder (the four `.py` files) into the add-on's `apps/` folder.
+2. Add the MQTT plugin block from `deploy/appdaemon.yaml.snippet` to `appdaemon.yaml`.
+3. Add the keys from `deploy/secrets.yaml.example` to `secrets.yaml` with real values.
+4. Add the entry from `deploy/apps.yaml.example` to `apps/apps.yaml`.
+5. Restart the AppDaemon add-on. Its log should show `Connected to MQTT broker` and `Monitor status: online`.
+
+HA then shows one device per S1+ (named after its FlowQ name) plus "InfinityFlow monitor". Rename them and
+set their area in HA; your names are kept.
+
+Entities per S1+:
+- Input A/B: `active` / `loaded` / `sleep` / `unloaded` / `unknown`. Unavailable while the S1+ is offline.
+- Input A/B event: `empty`, `loaded`, `active`, `sleep`, `unknown`, with `from`/`to` attributes.
+- Input A/B remaining (estimate): disabled by default.
+- Online, plus a diagnostic Last update sensor.
+
+The monitor's "FlowQ connected" goes off or unavailable if the app loses FlowQ for more than 30 s,
+stops, or stops sending its heartbeat.
+
+## Laptop AppDaemon (development)
+
+Needs `MQTT_HOST`, `MQTT_PORT`, `MQTT_USERNAME`, `MQTT_PASSWORD` in `dev/.env` (see `dev/.env.example`).
+
+```
+dev/run-appdaemon.sh          # Ctrl+C to stop
+python dev/purge-dev.py       # afterwards: remove the dev devices from HA (--dry-run to preview)
+```
+
+It uses client id `appdaemon_dev_laptop`, topic prefix and node id `infinityflow_s1plus_dev`, so the dev
+devices never collide with a production install.
 
 ## FlowQ protocol notes (observed 2026-12, S1+ firmware v2.0.1)
 

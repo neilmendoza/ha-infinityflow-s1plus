@@ -1,0 +1,13 @@
+# Add this MQTT block under appdaemon: -> plugins: in the add-on's appdaemon.yaml,
+# next to the existing HASS plugin. Leave the HASS block as it is.
+appdaemon:
+  plugins:
+    MQTT:
+      type: mqtt
+      namespace: mqtt
+      client_host: core-mosquitto        # the Mosquitto add-on, as seen from other add-ons
+      client_port: 1883
+      client_user: !secret mqtt_username
+      client_password: !secret mqtt_password
+      client_id: appdaemon               # will/birth topic becomes appdaemon/status
+      client_topics: NONE                # don't subscribe to every topic (default is "#")

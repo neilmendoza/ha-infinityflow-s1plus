@@ -1,0 +1,12 @@
+# Dev app config. Uses a separate topic prefix and node id so these entities never collide
+# with the production install; remove them afterwards with dev/purge-dev.py.
+infinityflow_s1plus:
+  module: infinityflow_s1plus
+  class: InfinityFlowS1Plus
+  flowq_email: !env_var FLOWQ_EMAIL
+  flowq_password: !env_var FLOWQ_PASSWORD
+  devices: all
+  mqtt_namespace: mqtt
+  lwt_topic: appdaemon_dev_laptop/status
+  topic_prefix: infinityflow_s1plus_dev
+  node_id: infinityflow_s1plus_dev

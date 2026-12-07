@@ -1,0 +1,26 @@
+# Laptop AppDaemon for development (Phase 2): MQTT plugin only, no Home Assistant plugin.
+# Values come from dev/.env via dev/run-appdaemon.sh; nothing secret is stored here.
+appdaemon:
+  time_zone: America/Denver
+  latitude: 0
+  longitude: 0
+  elevation: 0
+  app_dir: !env_var AD_APP_DIR
+  plugins:
+    MQTT:
+      type: mqtt
+      namespace: mqtt
+      client_host: !env_var MQTT_HOST
+      client_port: !env_var MQTT_PORT
+      client_user: !env_var MQTT_USERNAME
+      client_password: !env_var MQTT_PASSWORD
+      # Distinct from the HA add-on's client id, so the broker never kicks one off for the other.
+      client_id: appdaemon_dev_laptop
+      # Don't subscribe to every topic (the plugin's default is "#").
+      client_topics: NONE
+      # Will/birth topic defaults to <client_id>/status: appdaemon_dev_laptop/status
+logs:
+  main_log:
+    filename: STDOUT
+  error_log:
+    filename: STDERR

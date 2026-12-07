@@ -1,0 +1,4 @@
+[tool.pytest.ini_options]
+# AppDaemon imports app modules as top-level modules from the app's folder; tests do the same.
+pythonpath = ["apps/infinityflow_s1plus"]
+testpaths = ["tests"]

@@ -4,7 +4,7 @@ Unofficial InfinityFlow S1+ monitor for Home Assistant. Reports filament input s
 AppDaemon app. Home Assistant automations decide what to do (e.g. pause a Klipper printer when both
 inputs are empty); works with any printer HA can pause. Relies on undocumented FlowQ cloud endpoints. See [CREDITS.md](CREDITS.md).
 
-Status: **Phase 0** (probing the FlowQ API). The AppDaemon app does not exist yet.
+Status: **Phase 1** (core logic and tests done). The AppDaemon app wiring comes in Phase 2.
 
 ## Dev setup
 
@@ -14,6 +14,41 @@ pyenv local infinityflow-venv
 pip install -r requirements-dev.txt
 cp dev/.env.example dev/.env            # fill in FlowQ email/password (gitignored)
 ```
+
+## Layout
+
+```
+apps/infinityflow_s1plus/
+  infinityflow_flowq.py      async FlowQ client (aiohttp only): login, refresh, websocket, resync
+  infinityflow_model.py      pure state tracker: FlowQ payloads -> per-device state + input events
+  infinityflow_discovery.py  pure builders for Home Assistant MQTT device discovery
+dev/probe.py                 Phase 0 capture tool
+dev/sanitize.py              raw captures -> scrubbed test fixtures
+tests/                       pytest (model, discovery, fixture replay, client vs fake FlowQ)
+```
+
+Module names are prefixed because AppDaemon imports every app module as a top-level module.
+
+## Tests
+
+```
+python -m pytest
+python apps/infinityflow_s1plus/infinityflow_flowq.py --minutes 2   # live: prints state and events
+```
+
+## FlowQ protocol notes (observed 2026-12, S1+ firmware v2.0.1)
+
+- Websocket frames (`action: update`):
+  - `State`: `patch[0].state` = input A (left), `patch[1].state` = input B (right).
+  - `FilamentSession`: `patch.s1plus_id`, `patch.position` (0 = A, 1 = B), `patch.percent`. Sometimes sent twice.
+  - `S1Plus`: `patch.online`, `updating`, `firmware_version`, `marked_for_udpate` (sic).
+- Input states: `active`, `loaded`, `sleep`, `unloaded`. `active` flickers while loading or pulling filament and
+  during boot. Reloading goes straight from `unloaded` to `active`.
+- The socket is silent when idle and never answers `{"type": "ping"}`. The server closes it every 300 s
+  ("Connection timeout"); reconnecting and resyncing over REST is normal.
+- While an S1+ is offline, FlowQ keeps reporting its last input states.
+- Percent is FlowQ's estimate from roll size and usage, not a measurement.
+- Access tokens last 1 h; an expired one gets HTTP 498.
 
 ## Phase 0: probe
 

@@ -1,117 +1,186 @@
 # ha-infinityflow-s1plus
 
-Unofficial InfinityFlow S1+ monitor for Home Assistant. Reports filament input state (A/B) to Home Assistant over MQTT discovery, from an
-AppDaemon app. Home Assistant automations decide what to do (e.g. pause a Klipper printer when both
-inputs are empty); works with any printer HA can pause. Relies on undocumented FlowQ cloud endpoints. See [CREDITS.md](CREDITS.md).
+Unofficial Home Assistant integration for the InfinityFlow S1+ filament
+feeder. An AppDaemon app reads each S1+'s input A/B state from the FlowQ cloud and publishes it to Home
+Assistant over MQTT discovery. A blueprint then pauses your printer when both inputs run empty.
 
-Status: **Phase 2** (AppDaemon app running on a laptop against a real broker). HA automations come in Phase 3.
+- One HA device per S1+ on your FlowQ account, with live input states and events.
+- Home Assistant notices when monitoring stops working (S1+ offline, FlowQ unreachable, AppDaemon down).
+- The included blueprint pauses a Klipper printer through the Moonraker integration. The entities work
+  with any printer HA can pause.
 
-## Dev setup
+> **Unofficial.** This relies on undocumented FlowQ cloud endpoints that may change without notice, and
+> on your internet connection. Treat it as an extra safety net, not a replacement for the printer's own
+> filament runout sensor. Not affiliated with InfinityFlow.
 
-```
-pyenv virtualenv 3.13.17 infinityflow-venv   # matches the AppDaemon add-on's Python
-pyenv local infinityflow-venv
-pip install -r requirements-dev.txt
-cp dev/.env.example dev/.env            # fill in FlowQ email/password (gitignored)
-```
+## Requirements
 
-## Layout
+- Home Assistant with the **AppDaemon** add-on (tested with 4.5.13).
+- An MQTT broker, e.g. the **Mosquitto** add-on, with the MQTT integration set up in HA and a broker
+  login for AppDaemon (in the Mosquitto add-on's configuration, under Logins).
+- Your FlowQ account email and password.
+- For the blueprint: the [Moonraker integration](https://github.com/marcolivierarsenault/moonraker-home-assistant)
+  and the Home Assistant companion app for notifications.
 
-```
-apps/infinityflow_s1plus/
-  infinityflow_s1plus.py     the AppDaemon app: wires FlowQ to MQTT, heartbeat, availability
-  infinityflow_flowq.py      async FlowQ client (aiohttp only): login, refresh, websocket, resync
-  infinityflow_model.py      pure state tracker: FlowQ payloads -> per-device state + input events
-  infinityflow_discovery.py  pure builders for Home Assistant MQTT device discovery
-dev/probe.py                 Phase 0 capture tool
-dev/sanitize.py              raw captures -> scrubbed test fixtures
-dev/run-appdaemon.sh         run AppDaemon on the laptop (MQTT plugin only) with dev topics
-dev/purge-dev.py             remove the dev devices from HA (clears their retained MQTT messages)
-tests/                       pytest (model, discovery, fixture replay, client vs fake FlowQ)
-```
+## Install
 
-Module names are prefixed because AppDaemon imports every app module as a top-level module.
+### 1. The AppDaemon app
 
-## Tests
+The add-on's files are in `addon_configs/a0d7b954_appdaemon/`. You can reach them with the Samba share,
+Studio Code Server or the File editor add-on.
 
-```
-python -m pytest
-python apps/infinityflow_s1plus/infinityflow_flowq.py --minutes 2   # live: prints state and events
-```
-
-## Install in Home Assistant (AppDaemon add-on)
-
-Needs the AppDaemon add-on and an MQTT broker (e.g. the Mosquitto add-on) with a login for AppDaemon.
-The add-on's files are under `addon_configs/a0d7b954_appdaemon/` (reach them with the Samba share,
-Studio Code Server or File editor add-on). Snippets are in `deploy/`.
-
-1. Copy the `apps/infinityflow_s1plus/` folder (the four `.py` files) into the add-on's `apps/` folder.
-2. Add the MQTT plugin block from `deploy/appdaemon.yaml.snippet` to `appdaemon.yaml`.
-3. Add the keys from `deploy/secrets.yaml.example` to `secrets.yaml` with real values.
-4. Add the entry from `deploy/apps.yaml.example` to `apps/apps.yaml`.
+1. Copy the `apps/infinityflow_s1plus/` folder (four `.py` files) into the add-on's `apps/` folder.
+2. In `appdaemon.yaml`, add an MQTT plugin next to the existing HASS plugin
+   (from [`deploy/appdaemon.yaml.snippet`](deploy/appdaemon.yaml.snippet)):
+   ```yaml
+   appdaemon:
+     plugins:
+       MQTT:
+         type: mqtt
+         namespace: mqtt
+         client_host: core-mosquitto
+         client_port: 1883
+         client_user: !secret mqtt_username
+         client_password: !secret mqtt_password
+         client_id: appdaemon           # its will topic is appdaemon/status
+         client_topics: NONE            # don't subscribe to every topic
+   ```
+3. In `secrets.yaml` (next to `appdaemon.yaml`), add your logins:
+   ```yaml
+   flowq_email: you@example.com
+   flowq_password: your-flowq-password
+   mqtt_username: appdaemon-mqtt
+   mqtt_password: your-mqtt-password
+   ```
+4. In `apps/apps.yaml`, add the app:
+   ```yaml
+   infinityflow_s1plus:
+     module: infinityflow_s1plus
+     class: InfinityFlowS1Plus
+     flowq_email: !secret flowq_email
+     flowq_password: !secret flowq_password
+     devices: all                   # or a list of FlowQ S1+ ids
+     mqtt_namespace: mqtt
+     lwt_topic: appdaemon/status    # <client_id>/status from step 2
+   ```
 5. Restart the AppDaemon add-on. Its log should show `Connected to MQTT broker` and `Monitor status: online`.
 
-HA then shows one device per S1+ (named after its FlowQ name) plus "InfinityFlow monitor". Rename them and
-set their area in HA; your names are kept.
+### 2. Devices in Home Assistant
 
-Entities per S1+:
-- Input A/B: `active` / `loaded` / `sleep` / `unloaded` / `unknown`. Unavailable while the S1+ is offline.
-- Input A/B event: `empty`, `loaded`, `active`, `sleep`, `unknown`, with `from`/`to` attributes.
-- Input A/B remaining (estimate): disabled by default.
-- Online, plus a diagnostic Last update sensor.
+HA now shows one device per S1+, named after its FlowQ name, plus an **InfinityFlow monitor** device.
+Rename them and set their areas as you like; your names are kept. Do this before building automations,
+so the entity IDs don't change under them.
 
-The monitor's "FlowQ connected" goes off or unavailable if the app loses FlowQ for more than 30 s,
-stops, or stops sending its heartbeat.
+| Entity | What it shows |
+|---|---|
+| Input A / Input B | `active`, `loaded`, `sleep`, `unloaded` (empty) or `unknown`. Unavailable while the S1+ is offline or monitoring is down. |
+| Input A / B event | Fires `empty`, `loaded`, `active`, `sleep` on each change, with `from` / `to` attributes. Shows in the logbook. |
+| Online | Whether the S1+ is connected to FlowQ. |
+| Input A / B remaining (estimate) | FlowQ's estimate from roll size and usage, not a measurement. Disabled by default. |
+| Last update | Diagnostic: time of the last change, with FlowQ's raw device data as attributes. |
+| FlowQ connected (monitor) | Off or unavailable if the app loses FlowQ for over 30 s, stops, or stalls. |
 
-## Laptop AppDaemon (development)
+### 3. Printer guard blueprint
 
-Needs `MQTT_HOST`, `MQTT_PORT`, `MQTT_USERNAME`, `MQTT_PASSWORD` in `dev/.env` (see `dev/.env.example`).
+For each S1+ that feeds a printer, while that printer is printing, the blueprint:
+- presses **Pause Print** when both inputs stay empty for 5 s, and sends a notification with a **Resume** button;
+- notifies when one input runs empty (the S1+ switches to the other one);
+- notifies when monitoring is lost for 2 min, or HA loses contact with the printer.
+
+1. In the Moonraker integration, enable **Current Print State**, **Pause Print** and **Resume Print**.
+2. Go to Settings → Automations & scenes → Blueprints → **Import blueprint**, and paste:
+   ```
+   https://github.com/neilmendoza/ha-infinityflow-s1plus/blob/main/examples/home-assistant/blueprints/automation/s1plus_printer_guard.yaml
+   ```
+3. Open **InfinityFlow S1+ printer guard** → **Create automation**. Pick the S1+'s Input A and B, the
+   monitor's FlowQ connected, the printer's three entities and your phone. Create one automation per printer.
+
+Later, the blueprint's ⋮ menu → **Re-import blueprint** pulls updates.
+
+**Test it on an idle printer:** in Developer tools → States, set one input sensor to `unloaded` (and the
+other too, if it isn't already). The automation's trace should show it triggered, then stopped because the
+printer isn't printing. Set the sensors back to their real values afterwards: a faked state stays until the
+S1+ next reports a change. Then repeat during a short print: it should pause and notify you.
+
+**Check what your printer's `PAUSE` does.** The blueprint uses the printer's own `PAUSE` and `RESUME`
+macros. Make sure `PAUSE` keeps the bed heated during a long wait; Klipper's idle timeout turns all heaters
+off after 10 min by default. The stock Elegoo OrangeStorm Giga config is fine: the bed stays on and only
+the hotend drops to 140 °C after 30 min. Otherwise, see the emergency pause macros in the
+[upstream project](https://github.com/pietou-projects/infinity-flow-s1plus-klipper-watcher). Stock
+`PAUSE` macros usually don't check that a print is running, which is why the blueprint does.
+
+## Limitations
+
+- **Cloud-dependent.** If FlowQ or your internet is down, nothing can pause the printer. You get the
+  "monitoring lost" notification instead.
+- **Two red lights.** The S1+ "general device error" doesn't show up in FlowQ's data, so it can't be
+  detected (found by upstream; reported to InfinityFlow).
+- **Up to a few seconds of delay** between the S1+ and Home Assistant, plus the 5 s both-empty delay.
+
+## How it works
 
 ```
-dev/run-appdaemon.sh          # Ctrl+C to stop
-python dev/purge-dev.py       # afterwards: remove the dev devices from HA (--dry-run to preview)
+S1+ → FlowQ cloud → (REST + websocket) → AppDaemon app → MQTT → Home Assistant → automation → Moonraker
 ```
 
-It uses client id `appdaemon_dev_laptop`, topic prefix and node id `infinityflow_s1plus_dev`, so the dev
-devices never collide with a production install.
+The app logs in to FlowQ, keeps a websocket open for live changes and polls the REST device list every
+60 s to catch anything missed. FlowQ closes the websocket every 5 minutes; the app reconnects at once and
+resyncs, and only reports itself offline if it stays disconnected for over 30 s. Events fire only on real
+changes, so a reconnect never produces a false "empty".
 
-## FlowQ protocol notes (observed 2026-12, S1+ firmware v2.0.1)
+Every S1+ entity becomes unavailable if AppDaemon dies (MQTT last will), if the app reports FlowQ offline,
+or, for the inputs, if the S1+ itself is offline. FlowQ keeps reporting an offline S1+'s last states, and
+those must not drive automations. A heartbeat every 30 s makes "FlowQ connected" go unavailable if the app
+stalls.
 
+### FlowQ protocol notes (observed 2026-12, S1+ firmware v2.0.1)
+
+- REST: `/v1/identity/login`, `/v1/identity/token/refresh`, `/v1/identity/ws/token`, `/v1/s1plus/devices`
+  on `https://api.infinityflow3d.com/api`. Websocket: `wss://ws.infinityflow3d.com/ws?token=…`.
 - Websocket frames (`action: update`):
   - `State`: `patch[0].state` = input A (left), `patch[1].state` = input B (right).
   - `FilamentSession`: `patch.s1plus_id`, `patch.position` (0 = A, 1 = B), `patch.percent`. Sometimes sent twice.
   - `S1Plus`: `patch.online`, `updating`, `firmware_version`, `marked_for_udpate` (sic).
-- Input states: `active`, `loaded`, `sleep`, `unloaded`. `active` flickers while loading or pulling filament and
-  during boot. Reloading goes straight from `unloaded` to `active`.
-- The socket is silent when idle and never answers `{"type": "ping"}`. The server closes it every 300 s
-  ("Connection timeout"); reconnecting and resyncing over REST is normal.
-- While an S1+ is offline, FlowQ keeps reporting its last input states.
-- Percent is FlowQ's estimate from roll size and usage, not a measurement.
-- Access tokens last 1 h; an expired one gets HTTP 498.
+- `active` flickers while filament is loaded or pulled, and during boot. A reload goes straight from
+  `unloaded` to `active`.
+- The socket is silent when idle and never answers `{"type": "ping"}`. The server closes it every 300 s.
+- Access tokens last 1 h; an expired one gets HTTP 498. Two logins on one account coexist.
 
-## Phase 0: probe
-
-`dev/probe.py` records raw FlowQ traffic to `dev/captures/*.jsonl` (gitignored: raw frames may
-contain account details; tokens and passwords are never written).
+## Development
 
 ```
-python dev/probe.py devices                          # list S1+ devices, ids and fields
-python dev/probe.py capture --label <scenario>       # record until Ctrl+C
+pyenv virtualenv 3.13.17 infinityflow-venv   # the AppDaemon add-on's Python
+pyenv local infinityflow-venv
+pip install -r requirements-dev.txt
+cp dev/.env.example dev/.env                 # FlowQ and MQTT logins (gitignored)
+
+python -m pytest
+python apps/infinityflow_s1plus/infinityflow_flowq.py --minutes 2   # live FlowQ check, prints changes
+dev/run-appdaemon.sh                         # full app on the laptop against your broker; Ctrl+C to stop
+python dev/purge-dev.py                      # then remove the dev devices from HA (--dry-run to preview)
 ```
 
-While capturing, type a note and press Enter to timestamp what you are doing ("pulling A now").
+The laptop run uses topic prefix and node id `infinityflow_s1plus_dev`, so its devices never collide with
+the add-on's.
 
-Scenarios to capture:
+```
+apps/infinityflow_s1plus/
+  infinityflow_s1plus.py     the AppDaemon app: FlowQ to MQTT, heartbeat, availability
+  infinityflow_flowq.py      async FlowQ client (aiohttp only): login, refresh, websocket, resync
+  infinityflow_model.py      pure state tracker: FlowQ payloads to per-device state and events
+  infinityflow_discovery.py  pure builders for HA MQTT discovery payloads
+examples/home-assistant/     the printer guard blueprint
+deploy/                      config snippets for the AppDaemon add-on
+dev/                         laptop tools: probe (raw FlowQ capture), sanitize, AppDaemon run, purge
+tests/                       pytest: model, discovery, replay of scrubbed captures, client vs fake FlowQ
+```
 
-| Label | What to do | Answers |
-|---|---|---|
-| `baseline` | `--minutes 2`, touch nothing | message types at rest, pongs? |
-| `run-a-empty` | run (or pull) A until empty while B loaded | A/B order, events on empty |
-| `switch-to-b` | let the S1+ auto-switch to B | `active` transitions |
-| `reload-a` | load A again | unloaded → loaded sequence |
-| `both-empty` | both inputs unloaded | the pause condition |
-| `power-cycle` | power the S1+ off, wait 1 min, on | `online` in REST, WS frames? |
-| `s1-network-off` | disconnect the S1+ from Wi-Fi/network | how offline shows up |
-| `refresh-test` | `--refresh-after 60 --minutes 4` | token refresh + reconnect works |
-| `no-refresh` | `--no-refresh --minutes 75` | does the WS/REST die when the token expires? |
-| `two-sessions` | two `capture` runs in two terminals at once | do sessions kick each other? |
+Module names are prefixed because AppDaemon imports every app module as a top-level module.
+`dev/probe.py` records raw FlowQ traffic to `dev/captures/` (gitignored); `dev/sanitize.py` scrubs
+captures into `tests/fixtures/`.
+
+## Credits and license
+
+MIT. Based on [infinity-flow-s1plus-klipper-watcher](https://github.com/pietou-projects/infinity-flow-s1plus-klipper-watcher)
+by Team Factory (MIT), which worked out the FlowQ endpoints and the S1+ state mapping. See
+[CREDITS.md](CREDITS.md) and [LICENSE](LICENSE).

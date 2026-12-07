@@ -1,0 +1,277 @@
+blueprint:
+  name: InfinityFlow S1+ printer guard
+  author: ha-infinityflow-s1plus
+  description: >-
+    For one S1+ feeding one Klipper printer (Moonraker integration), while the printer is printing:
+    pauses it when both S1+ inputs stay empty, notifies when one input runs empty, and warns when
+    monitoring is lost (S1+ offline, FlowQ or AppDaemon down, printer unreachable). The pause
+    notification has a Resume button. Create one automation from this blueprint per S1+ and printer.
+  domain: automation
+  source_url: https://github.com/neilmendoza/ha-infinityflow-s1plus/blob/main/examples/home-assistant/blueprints/automation/s1plus_printer_guard.yaml
+  homeassistant:
+    min_version: "2024.10.0"
+  input:
+    s1plus_section:
+      name: InfinityFlow S1+
+      icon: mdi:printer-3d-nozzle
+      input:
+        input_a:
+          name: Input A
+          description: The S1+ "Input A" sensor.
+          selector:
+            entity:
+              filter:
+                - integration: mqtt
+                  domain: sensor
+        input_b:
+          name: Input B
+          description: The S1+ "Input B" sensor.
+          selector:
+            entity:
+              filter:
+                - integration: mqtt
+                  domain: sensor
+        monitor_connected:
+          name: FlowQ connected
+          description: The "FlowQ connected" sensor of the InfinityFlow monitor device.
+          selector:
+            entity:
+              filter:
+                - integration: mqtt
+                  domain: binary_sensor
+    printer_section:
+      name: Printer
+      icon: mdi:printer-3d
+      input:
+        printer_name:
+          name: Printer name
+          description: Used in notifications.
+          selector:
+            text:
+        print_state:
+          name: Current print state
+          description: The Moonraker "Current Print State" sensor (standby / printing / paused / ...).
+          selector:
+            entity:
+              filter:
+                - integration: moonraker
+                  domain: sensor
+        pause_button:
+          name: Pause button
+          description: The Moonraker "Pause Print" button.
+          selector:
+            entity:
+              filter:
+                - integration: moonraker
+                  domain: button
+        resume_button:
+          name: Resume button
+          description: The Moonraker "Resume Print" button, used by the notification's Resume action.
+          selector:
+            entity:
+              filter:
+                - integration: moonraker
+                  domain: button
+    behaviour_section:
+      name: Notifications and timing
+      icon: mdi:bell-outline
+      input:
+        notify_device:
+          name: Phone
+          description: Mobile app device that gets the notifications.
+          selector:
+            device:
+              filter:
+                - integration: mobile_app
+        empty_delay:
+          name: Both-empty delay
+          description: How long both inputs must stay empty before pausing (filters brief glitches).
+          default: 5
+          selector:
+            number:
+              min: 1
+              max: 60
+              unit_of_measurement: s
+        lost_delay:
+          name: Monitoring-lost delay
+          description: How long monitoring must be lost during a print before notifying.
+          default: 2
+          selector:
+            number:
+              min: 1
+              max: 30
+              unit_of_measurement: min
+
+mode: queued
+max: 10
+
+triggers:
+  # An input ran empty and stayed empty: pause (both empty) or notify (one empty).
+  - trigger: state
+    id: empty
+    entity_id:
+      - !input input_a
+      - !input input_b
+    to: unloaded
+    for:
+      seconds: !input empty_delay
+  # Monitoring lost: the S1+ inputs go unavailable when the S1+ is offline, FlowQ is down for
+  # over 30 s or AppDaemon dies; "FlowQ connected" also catches a stalled app (heartbeat).
+  - trigger: state
+    id: lost
+    entity_id:
+      - !input input_a
+      - !input input_b
+    to: unavailable
+    for:
+      minutes: !input lost_delay
+  - trigger: state
+    id: lost
+    entity_id: !input monitor_connected
+    to:
+      - "off"
+      - unavailable
+    for:
+      minutes: !input lost_delay
+  # A print that starts while monitoring is already down.
+  - trigger: state
+    id: lost
+    entity_id: !input print_state
+    to: printing
+    for:
+      minutes: !input lost_delay
+  # HA lost the printer itself mid-print (Moonraker unreachable): it can't pause it any more.
+  - trigger: state
+    id: printer_lost
+    entity_id: !input print_state
+    from: printing
+    to: unavailable
+    for:
+      minutes: !input lost_delay
+  - trigger: event
+    id: resume
+    event_type: mobile_app_notification_action
+
+variables:
+  input_a: !input input_a
+  input_b: !input input_b
+  monitor_connected: !input monitor_connected
+  print_state: !input print_state
+  printer_name: !input printer_name
+  resume_action: "S1PLUS_RESUME_{{ this.entity_id }}"
+  tag: "s1plus_{{ this.entity_id }}"
+
+actions:
+  - choose:
+      - alias: Resume tapped in the pause notification
+        conditions:
+          - condition: trigger
+            id: resume
+          - condition: template
+            value_template: "{{ trigger.event.data.action == resume_action }}"
+          - condition: state
+            entity_id: !input print_state
+            state: paused
+        sequence:
+          - action: button.press
+            target:
+              entity_id: !input resume_button
+          - device_id: !input notify_device
+            domain: mobile_app
+            type: notify
+            title: "{{ printer_name }} resuming"
+            message: The printer is reheating and will continue the print.
+            data:
+              tag: "{{ tag }}_pause"
+
+      - alias: Both inputs empty while printing, so pause
+        conditions:
+          - condition: trigger
+            id: empty
+          - condition: state
+            entity_id: !input print_state
+            state: printing
+          - condition: state
+            entity_id: !input input_a
+            state: unloaded
+            for:
+              seconds: !input empty_delay
+          - condition: state
+            entity_id: !input input_b
+            state: unloaded
+            for:
+              seconds: !input empty_delay
+        sequence:
+          - action: button.press
+            target:
+              entity_id: !input pause_button
+          - device_id: !input notify_device
+            domain: mobile_app
+            type: notify
+            title: "{{ printer_name }} paused: out of filament"
+            message: Both S1+ inputs are empty. Load filament, then tap Resume.
+            data:
+              tag: "{{ tag }}_pause"
+              actions:
+                - action: "{{ resume_action }}"
+                  title: Resume
+
+      - alias: One input empty while printing, so notify
+        conditions:
+          - condition: trigger
+            id: empty
+          - condition: state
+            entity_id: !input print_state
+            state: printing
+          - condition: template
+            value_template: >-
+              {% set other = input_b if trigger.entity_id == input_a else input_a %}
+              {{ trigger.from_state.state not in ['unavailable', 'unknown'] and states(other) != 'unloaded' }}
+        sequence:
+          - device_id: !input notify_device
+            domain: mobile_app
+            type: notify
+            title: "{{ printer_name }}: S1+ input {{ 'A' if trigger.entity_id == input_a else 'B' }} empty"
+            message: >-
+              The S1+ is feeding from input {{ 'B' if trigger.entity_id == input_a else 'A' }}.
+              Reload input {{ 'A' if trigger.entity_id == input_a else 'B' }} before that runs out.
+            data:
+              tag: "{{ tag }}_empty"
+
+      - alias: Monitoring lost while printing, so notify
+        conditions:
+          - condition: trigger
+            id: lost
+          - condition: state
+            entity_id: !input print_state
+            state: printing
+          - condition: template
+            value_template: >-
+              {{ states(input_a) == 'unavailable' or states(input_b) == 'unavailable'
+                 or states(monitor_connected) != 'on' }}
+        sequence:
+          - device_id: !input notify_device
+            domain: mobile_app
+            type: notify
+            title: "{{ printer_name }}: S1+ monitoring lost"
+            message: >-
+              {% if states(monitor_connected) != 'on' %}The InfinityFlow monitor has lost FlowQ (or AppDaemon stopped).
+              {% else %}The S1+ is offline.{% endif %}
+              The print continues, but it won't pause if the S1+ runs out of filament.
+            data:
+              tag: "{{ tag }}_lost"
+
+      - alias: Printer unreachable mid-print, so notify
+        conditions:
+          - condition: trigger
+            id: printer_lost
+        sequence:
+          - device_id: !input notify_device
+            domain: mobile_app
+            type: notify
+            title: "{{ printer_name }} unreachable"
+            message: >-
+              Home Assistant lost contact with the printer during a print, so it can't pause it
+              if the S1+ runs out of filament.
+            data:
+              tag: "{{ tag }}_lost"
